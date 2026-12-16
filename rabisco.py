@@ -177,21 +177,24 @@ def render_censor(cr, a, src):
     x, y, w, h = norm_rect(*a['pts'])
     if w < 1 or h < 1:
         return
-    avg = [c * 0.75 + 0.125 for c in avg_color(src, x, y, w, h)]  # puxa para o cinzento: nota-se que foi tapado
+    # Alinha a pixels inteiros e pinta tudo opaco sem antialiasing:
+    # nenhum pixel da borda fica meio misturado com o original.
+    x0, y0 = math.floor(x), math.floor(y)
+    x1, y1 = math.ceil(x + w), math.ceil(y + h)
+    avg = [c * 0.75 + 0.125 for c in avg_color(src, x0, y0, x1 - x0, y1 - y0)]  # mais cinzento: nota-se que foi tapado
     rng = random.Random(a['seed'])
     block = max(6, min(18, round(min(w, h) / 3)))
-    cr.rectangle(x, y, w, h)
-    cr.clip()
-    yy = y
-    while yy < y + h:
-        xx = x
-        while xx < x + w:
+    cr.set_antialias(cairo.ANTIALIAS_NONE)
+    cr.rectangle(x0, y0, x1 - x0, y1 - y0)
+    cr.clip_preserve()
+    cr.set_source_rgb(*avg)
+    cr.fill()
+    for yy in range(y0, y1, block):
+        for xx in range(x0, x1, block):
             v = rng.uniform(-0.12, 0.12)
             cr.set_source_rgb(*(min(1.0, max(0.0, c + v)) for c in avg))
-            cr.rectangle(xx, yy, block + 0.5, block + 0.5)
+            cr.rectangle(xx, yy, block, block)
             cr.fill()
-            xx += block
-        yy += block
 
 
 def text_layout(cr, a):
@@ -1023,15 +1026,23 @@ class Editor(Adw.ApplicationWindow):
             self.auto_copied = True
             self.put_on_clipboard()
 
-    def copy(self):
+    def finish_pending(self):
+        """Antes de exportar, o que está no ecrã a meio (texto, ou uma forma à espera do 2.º clique,
+        p.ex. uma censura) entra na imagem: a cópia tem de bater com o que se vê."""
+        self.ctrl_armed = False
+        self.drag_mode = None
         if self.text is not None:
             self.end_text(keep=True)
+        if self.cur is not None:
+            self.commit()
+
+    def copy(self):
+        self.finish_pending()
         self.put_on_clipboard()
         self.toast('Copiado · cola com Ctrl+V')
 
     def save_quick(self):
-        if self.text is not None:
-            self.end_text(keep=True)
+        self.finish_pending()
         folder = save_dir()
         stamp = time.strftime('%Y-%m-%d %H-%M-%S')
         path = os.path.join(folder, f'Rabisco {stamp}.png')
@@ -1042,8 +1053,7 @@ class Editor(Adw.ApplicationWindow):
         self.write_png(path)
 
     def save_as(self):
-        if self.text is not None:
-            self.end_text(keep=True)
+        self.finish_pending()
         dialog = Gtk.FileDialog(title='Guardar imagem',
                                 initial_name=time.strftime('Rabisco %Y-%m-%d %H-%M-%S.png'),
                                 initial_folder=Gio.File.new_for_path(save_dir()))
@@ -1054,6 +1064,7 @@ class Editor(Adw.ApplicationWindow):
             except GLib.Error:
                 return  # cancelado
             if f:
+                self.finish_pending()
                 self.write_png(f.get_path())
 
         dialog.save(self, None, done)
