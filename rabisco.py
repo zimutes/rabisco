@@ -396,6 +396,21 @@ def cleanup_portal_file(path):
         log('não consegui limpar', path, e)
 
 
+def remove_shot(path):
+    """Apaga o ficheiro que o portal acabou de criar para uma captura direta, esteja onde estiver:
+    tem o ecrã todo. Se não conseguir, avisa, para não ficar esquecido em disco."""
+    try:
+        if time.time() - os.path.getmtime(path) > 120:
+            raise OSError('o ficheiro não é desta captura')
+        os.remove(path)
+        return True
+    except FileNotFoundError:
+        return True
+    except OSError as e:
+        log('a captura do ecrã inteiro ficou em', path, '-', e)
+        return False
+
+
 def save_dir():
     pics = GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_PICTURES) or os.path.expanduser('~')
     for sub in ('Capturas de ecrã', 'Screenshots'):
@@ -1302,7 +1317,10 @@ class App(Adw.Application):
         except GLib.Error as e:
             log('não consegui abrir', path, e.message)
         finally:
-            cleanup_portal_file(path)  # é o ecrã todo: nunca fica em disco
+            if not remove_shot(path):
+                note = Gio.Notification.new('Rabisco: ficou um ficheiro por apagar')
+                note.set_body(f'A captura do ecrã inteiro está em {path}')
+                self.send_notification('captura-por-apagar', note)
 
     def select(self, texture):
         monitors = list(Gdk.Display.get_default().get_monitors())
