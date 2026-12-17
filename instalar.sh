@@ -12,9 +12,9 @@ APP_ID=pt.zimutes.Rabisco
 MK=org.gnome.settings-daemon.plugins.media-keys
 KB=/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/rabisco/
 
-python3 -c "import gi; gi.require_version('Gtk','4.0'); gi.require_version('Adw','1'); gi.require_version('Xdp','1.0')" 2>/dev/null || {
-  echo "Faltam dependências. Fedora: sudo dnf install python3-gobject gtk4 libadwaita libportal"
-  echo "                     Debian: sudo apt install python3-gi gir1.2-gtk-4.0 gir1.2-adw-1 gir1.2-xdp-1.0"
+python3 -c "import cairo, gi; gi.require_version('Gtk','4.0'); gi.require_version('Adw','1'); gi.require_version('Xdp','1.0')" 2>/dev/null || {
+  echo "Faltam dependências. Fedora: sudo dnf install python3-gobject python3-cairo gtk4 libadwaita libportal"
+  echo "                     Debian: sudo apt install python3-gi python3-gi-cairo gir1.2-gtk-4.0 gir1.2-adw-1 gir1.2-xdp-1.0"
   exit 1
 }
 
@@ -34,7 +34,7 @@ cat > "$HOME/.local/share/applications/$APP_ID.desktop" <<EOF
 [Desktop Entry]
 Type=Application
 Name=Rabisco
-Comment=Captura parte do ecrã e deixa riscar ou escrever por cima
+Comment=Captura parte do ecrã e deixa riscar ou escrever por cima · by zimutek
 Exec=$BIN
 Icon=applets-screenshooter
 Terminal=false
@@ -78,3 +78,4 @@ fi
 setsid -f "$BIN" --background >/dev/null 2>&1 < /dev/null
 
 echo "Rabisco instalado. Atalho: $ATALHO"
+echo "Na primeira captura o GNOME pede autorização para capturar o ecrã: escolhe Permitir."

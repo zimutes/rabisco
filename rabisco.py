@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Rabisco: captura uma parte do ecrã e deixa riscar ou escrever por cima.
+"""Rabisco, by zimutek: captura uma parte do ecrã e deixa riscar ou escrever por cima.
 
 Feito para GNOME em Wayland e pensado para o touchpad do portátil:
-  * a seleção da área é a do próprio GNOME (portal), por isso não precisa de permissões;
+  * o ecrã congela e escolhe-se a zona: ao largar, abre logo o editor, sem botões pelo meio;
   * a app fica residente: o atalho abre a captura logo e a imagem copiada continua
     na área de transferência depois de fechar a janela (em Wayland perdia-se);
   * Ctrl premido = caneta em baixo (desenhar sem segurar o clique do touchpad);
@@ -29,7 +29,7 @@ gi.require_version('Gdk', '4.0')
 gi.require_version('Adw', '1')
 gi.require_version('Xdp', '1.0')
 gi.require_version('PangoCairo', '1.0')
-from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk, Pango, PangoCairo, Xdp  # noqa: E402
+from gi.repository import Adw, Gdk, Gio, GLib, GObject, Graphene, Gtk, Pango, PangoCairo, Xdp  # noqa: E402
 import cairo  # noqa: E402
 
 APP_ID = 'pt.zimutes.Rabisco'
@@ -72,6 +72,7 @@ MODIFIER_KEYS = CTRL_KEYS | {
     Gdk.KEY_Super_L, Gdk.KEY_Super_R, Gdk.KEY_ISO_Level3_Shift, Gdk.KEY_Caps_Lock,
 }
 
+HINT_SELECT = 'Arrasta, ou clica em dois cantos   ·   Enter: ecrã inteiro   ·   Esc: cancelar'
 HINT = ('Ctrl premido: desenha sem clicar   ·   Formas: clique no início e clique no fim   ·   '
         'Shift: a direito   ·   Ctrl+C: copiar   ·   Ctrl+S: guardar   ·   Esc: fechar')
 HINT_CLICK = 'Clique onde a forma acaba   ·   Shift: a direito   ·   Esc: cancelar'
@@ -81,6 +82,9 @@ CSS = """
 .rb-tool { min-width: 38px; min-height: 38px; padding: 0 2px; }
 .rb-swatch { min-width: 30px; min-height: 30px; padding: 0; border-radius: 999px; }
 .rb-hint { font-size: 0.86em; padding: 5px 12px; }
+.rb-select { background: black; }
+.rb-select-hint { margin-top: 56px; padding: 9px 18px; border-radius: 999px;
+                  color: white; background-color: rgba(0, 0, 0, 0.75); }
 .rb-canvas { background-color: rgba(127, 127, 127, 0.12); }
 """
 
@@ -363,17 +367,17 @@ def tool_painter(tid):
 
 # ---------------------------------------------------------------- imagens
 
-def load_image(path):
-    """Qualquer formato que o GTK leia (PNG, JPEG...) para uma ImageSurface do cairo."""
-    tex = Gdk.Texture.new_from_filename(path)
+def texture_to_surface(tex, rect=None):
+    """Uma textura (ou só o retângulo x, y, w, h dela) para uma ImageSurface do cairo."""
     dl = Gdk.TextureDownloader.new(tex)
     dl.set_format(Gdk.MemoryFormat.B8G8R8A8_PREMULTIPLIED)  # = cairo ARGB32 em little-endian
     data, stride = dl.download_bytes()
     w, h = tex.get_width(), tex.get_height()
     src = cairo.ImageSurface.create_for_data(bytearray(data.get_data()), cairo.FORMAT_ARGB32, w, h, stride)
+    x, y, w, h = rect or (0, 0, w, h)
     surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, w, h)
     cr = cairo.Context(surf)
-    cr.set_source_surface(src, 0, 0)
+    cr.set_source_surface(src, -x, -y)
     cr.paint()
     surf.flush()
     return surf
@@ -408,6 +412,159 @@ def collect_garbage():
 def first_monitor():
     mons = Gdk.Display.get_default().get_monitors()
     return mons.get_item(0) if mons.get_n_items() else None
+
+
+# ---------------------------------------------------------------- seleção da zona
+
+class FrozenScreen(Gtk.Widget):
+    """A imagem do ecrã, escurecida fora da zona escolhida. Desenhada pela GPU (sem cairo),
+    para a seleção acompanhar o dedo sem atraso."""
+
+    def __init__(self, texture, area):
+        super().__init__(hexpand=True, vexpand=True)
+        self.texture = texture
+        self.area = area    # onde fica a imagem toda, em coordenadas deste monitor (x, y, w, h)
+        self.rect = None    # zona escolhida (x, y, w, h)
+
+    def set_rect(self, rect):
+        self.rect = rect
+        self.queue_draw()
+
+    def do_snapshot(self, snap):
+        W, H = self.get_width(), self.get_height()
+
+        def fill(rgba, x, y, w, h):
+            if w > 0 and h > 0:
+                color = Gdk.RGBA()
+                color.red, color.green, color.blue, color.alpha = rgba
+                snap.append_color(color, Graphene.Rect().init(x, y, w, h))
+
+        snap.push_clip(Graphene.Rect().init(0, 0, W, H))
+        snap.append_texture(self.texture, Graphene.Rect().init(*self.area))
+        dim = (0, 0, 0, 0.45)
+        if self.rect is None:
+            fill(dim, 0, 0, W, H)
+            snap.pop()
+            return
+        x, y, w, h = self.rect
+        fill(dim, 0, 0, W, y)
+        fill(dim, 0, y + h, W, H - y - h)
+        fill(dim, 0, y, x, h)
+        fill(dim, x + w, y, W - x - w, h)
+        for rgba, d in (((0, 0, 0, 0.6), 2), ((1, 1, 1, 1), 1)):  # contorno visível em claro e escuro
+            fill(rgba, x - d, y - d, w + 2 * d, 1)
+            fill(rgba, x - d, y + h + d - 1, w + 2 * d, 1)
+            fill(rgba, x - d, y - d, 1, h + 2 * d)
+            fill(rgba, x + w + d - 1, y - d, 1, h + 2 * d)
+
+        k = self.texture.get_width() / self.area[2]
+        layout = self.create_pango_layout(f'{round(w * k)} × {round(h * k)}')
+        tw, th = layout.get_pixel_size()
+        tx = max(0, min(W - tw - 12, x))
+        ty = y + h + 8 if y + h + th + 14 <= H else max(0, y + h - th - 14)
+        fill((0, 0, 0, 0.75), tx, ty, tw + 12, th + 6)
+        snap.translate(Graphene.Point().init(tx + 6, ty + 3))
+        white = Gdk.RGBA()
+        white.parse('white')
+        snap.append_layout(layout, white)
+        snap.pop()
+
+
+class Selection(Gtk.ApplicationWindow):
+    """Uma janela em ecrã inteiro por monitor, com o ecrã congelado. Arrastar e largar, ou clicar
+    em dois cantos (mais cómodo no touchpad), escolhe a zona."""
+
+    def __init__(self, app, texture, monitor, desktop):
+        super().__init__(application=app, title='Rabisco', decorated=False, css_classes=['rb-select'])
+        geo = monitor.get_geometry()
+        self.start = None    # primeiro canto
+        self.by_click = False
+        self.view = FrozenScreen(texture, (desktop.x - geo.x, desktop.y - geo.y, desktop.width, desktop.height))
+        self.hint = Gtk.Label(label=HINT_SELECT, halign=Gtk.Align.CENTER, valign=Gtk.Align.START,
+                              can_target=False, css_classes=['rb-select-hint'])
+        overlay = Gtk.Overlay(child=self.view)
+        overlay.add_overlay(self.hint)
+        self.set_child(overlay)
+        self.set_cursor_from_name('crosshair')
+
+        drag = Gtk.GestureDrag(button=Gdk.BUTTON_PRIMARY)
+        drag.connect('drag-begin', self.on_press)
+        drag.connect('drag-update', lambda g, ox, oy: self.extend(*self.at(g, ox, oy)))
+        drag.connect('drag-end', self.on_release)
+        self.view.add_controller(drag)
+        cancel = Gtk.GestureClick(button=Gdk.BUTTON_SECONDARY)
+        cancel.connect('pressed', lambda *_: self.back())
+        self.view.add_controller(cancel)
+        motion = Gtk.EventControllerMotion()
+        motion.connect('motion', lambda c, x, y: self.by_click and self.extend(x, y))
+        self.view.add_controller(motion)
+        keys = Gtk.EventControllerKey()
+        keys.connect('key-pressed', self.on_key)
+        self.add_controller(keys)
+        self.connect('close-request', lambda *_: app.end_selection() or True)
+
+        self.set_default_size(geo.width, geo.height)
+        self.fullscreen_on_monitor(monitor)
+
+    def at(self, gesture, ox, oy):
+        _, x, y = gesture.get_start_point()
+        return x + ox, y + oy
+
+    def extend(self, x, y):
+        if self.start is None:
+            return
+        # inteiros: sem frestas entre as faixas escuras e com o contorno nítido
+        x = round(max(0, min(self.view.get_width(), x)))
+        y = round(max(0, min(self.view.get_height(), y)))
+        self.view.set_rect(norm_rect(self.start, (x, y)))
+
+    def on_press(self, gesture, x, y):
+        if self.start is None:
+            self.start = (round(x), round(y))
+            self.hint.set_visible(False)
+        self.extend(x, y)
+
+    def on_release(self, gesture, ox, oy):
+        if self.start is None:
+            return  # cancelado com o dedo em baixo
+        self.extend(*self.at(gesture, ox, oy))
+        _, _, w, h = self.view.rect
+        if w >= CLICK_SLOP and h >= CLICK_SLOP:
+            self.finish(self.view.rect)
+        elif not self.by_click and math.hypot(ox, oy) < CLICK_SLOP:
+            self.by_click = True  # foi um clique: a zona acaba no próximo
+        else:
+            self.reset()
+
+    def reset(self):
+        self.start, self.by_click = None, False
+        self.view.set_rect(None)
+        self.hint.set_visible(True)
+
+    def back(self):
+        if self.start is not None:
+            self.reset()
+        else:
+            self.get_application().end_selection()
+
+    def on_key(self, ctrl, keyval, keycode, state):
+        if keyval == Gdk.KEY_Escape:
+            self.back()
+        elif keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter, Gdk.KEY_space):
+            self.finish((0, 0, self.view.get_width(), self.view.get_height()))
+        else:
+            return False
+        return True
+
+    def finish(self, rect):
+        """Da zona no monitor para píxeis da imagem, que pode ter mais resolução (escala)."""
+        tex, (ax, ay, aw, ah) = self.view.texture, self.view.area
+        iw, ih = tex.get_width(), tex.get_height()
+        x, y, w, h = rect
+        x0, x1 = (max(0, min(iw, round((v - ax) * iw / aw))) for v in (x, x + w))
+        y0, y1 = (max(0, min(ih, round((v - ay) * ih / ah))) for v in (y, y + h))
+        if x1 > x0 and y1 > y0:
+            self.get_application().end_selection(texture_to_surface(tex, (x0, y0, x1 - x0, y1 - y0)))
 
 
 # ---------------------------------------------------------------- editor
@@ -535,13 +692,16 @@ class Editor(Adw.ApplicationWindow):
         header.pack_end(self.icon_button('document-save-symbolic', 'Guardar (Ctrl+S) · Guardar como… (Ctrl+Shift+S)',
                                          lambda *_: self.save_quick()))
 
-        self.hint = Gtk.Label(label=HINT, xalign=0, ellipsize=Pango.EllipsizeMode.END,
+        self.hint = Gtk.Label(label=HINT, xalign=0, hexpand=True, ellipsize=Pango.EllipsizeMode.END,
                               css_classes=['dim-label', 'rb-hint'])
+        footer = Gtk.Box()
+        footer.append(self.hint)
+        footer.append(Gtk.Label(label='by zimutek', css_classes=['dim-label', 'rb-hint']))
 
         view = Adw.ToolbarView()
         view.add_top_bar(header)
         view.set_content(self.toasts)
-        view.add_bottom_bar(self.hint)
+        view.add_bottom_bar(footer)
         self.set_content(view)
 
     def icon_button(self, icon, tip, cb):
@@ -1084,6 +1244,7 @@ class App(Adw.Application):
         super().__init__(application_id=APP_ID, flags=Gio.ApplicationFlags.HANDLES_COMMAND_LINE)
         self.portal = None
         self.capturing_since = 0.0
+        self.selection = []  # janelas da seleção em curso, uma por monitor
 
     def do_startup(self):
         Adw.Application.do_startup(self)
@@ -1109,26 +1270,60 @@ class App(Adw.Application):
         self.capture()
 
     def capture(self):
-        if time.monotonic() - self.capturing_since < 30:
-            return  # já há uma seleção aberta
-        self.capturing_since = time.monotonic()
-        self.portal.take_screenshot(None, Xdp.ScreenshotFlags.INTERACTIVE, None, self.on_shot)
-
-    def on_shot(self, portal, result):
-        self.capturing_since = 0.0
-        try:
-            uri = portal.take_screenshot_finish(result)
-        except GLib.Error as e:
-            if not e.matches(Gio.io_error_quark(), Gio.IOErrorEnum.CANCELLED):
-                log('captura falhou:', e.message)
+        if self.selection:
+            self.selection[0].present()
             return
-        path = Gio.File.new_for_uri(uri).get_path()
-        if self.open_file(path):
-            cleanup_portal_file(path)
+        if time.monotonic() - self.capturing_since < 30:
+            return  # já há uma captura a caminho
+        self.take_shot(Xdp.ScreenshotFlags.NONE)
+
+    def take_shot(self, flags):
+        self.capturing_since = time.monotonic()
+        self.portal.take_screenshot(None, flags, None, self.on_shot, flags)
+
+    def on_shot(self, portal, result, flags):
+        self.capturing_since = 0.0
+        own = flags == Xdp.ScreenshotFlags.NONE
+        try:
+            path = Gio.File.new_for_uri(portal.take_screenshot_finish(result)).get_path()
+        except GLib.Error as e:
+            if own:  # sem autorização para ler o ecrã: usa a seleção do próprio GNOME
+                log('captura direta indisponível, passo à seleção do GNOME:', e.message)
+                self.take_shot(Xdp.ScreenshotFlags.INTERACTIVE)
+            elif not e.matches(Gio.io_error_quark(), Gio.IOErrorEnum.CANCELLED):
+                log('captura cancelada ou falhada:', e.message)
+            return
+        if not own:
+            if self.open_file(path):
+                cleanup_portal_file(path)
+            return
+        try:
+            self.select(Gdk.Texture.new_from_filename(path))
+        except GLib.Error as e:
+            log('não consegui abrir', path, e.message)
+        finally:
+            cleanup_portal_file(path)  # é o ecrã todo: nunca fica em disco
+
+    def select(self, texture):
+        monitors = list(Gdk.Display.get_default().get_monitors())
+        desktop = monitors[0].get_geometry()
+        for m in monitors[1:]:
+            desktop = desktop.union(m.get_geometry())
+        self.selection = [Selection(self, texture, m, desktop) for m in monitors]
+        for window in self.selection:
+            window.present()
+
+    def end_selection(self, image=None):
+        windows, self.selection = self.selection, []
+        if image is not None:
+            Editor(self, image).present()  # antes de fechar a seleção, para o foco passar para o editor
+        for window in windows:
+            window.destroy()
+        GLib.idle_add(collect_garbage)
 
     def open_file(self, path):
         try:
-            image = load_image(path)
+            image = texture_to_surface(Gdk.Texture.new_from_filename(path))
         except GLib.Error as e:
             log('não consegui abrir', path, e.message)
             return False

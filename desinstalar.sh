@@ -18,6 +18,12 @@ gsettings set $MK custom-keybindings "$novos"
 for k in name command binding; do gsettings reset $MK.custom-keybinding:$KB $k; done
 gsettings reset org.gnome.shell.keybindings toggle-quick-settings
 
+# Esquece a autorização para capturar o ecrã.
+gdbus call --session --dest org.freedesktop.impl.portal.PermissionStore \
+  --object-path /org/freedesktop/impl/portal/PermissionStore \
+  --method org.freedesktop.impl.portal.PermissionStore.DeletePermission \
+  screenshot screenshot "$APP_ID" >/dev/null 2>&1
+
 rm -f "$HOME/.local/bin/rabisco" \
       "$HOME/.local/share/applications/$APP_ID.desktop" \
       "$HOME/.config/autostart/$APP_ID.desktop"
